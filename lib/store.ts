@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { nanoid } from 'nanoid';
 import {
-  EventCategory,
   EventEnvelope,
   EventFrame,
   Evaluation,
@@ -68,9 +67,15 @@ function getWarningRatio(session: SessionRecord): number {
   return session.warningCount / session.totalEvents;
 }
 
+/**
+ * Evaluates a would-be event against the session's policy WITHOUT recording
+ * anything or mutating session state. Used both by recordEvent() (which then
+ * commits the outcome) and by the standalone precheck endpoint, which lets an
+ * agent ask "would this be blocked?" before it actually does the work.
+ */
 function evaluateSessionFrame(
   session: SessionRecord,
-  request: EventRequest,
+  request: Pick<EventRequest, 'category' | 'action' | 'tool' | 'durationMs' | 'spendUsd'>,
 ): { severity: 'ok' | 'warning' | 'blocked'; reasons: string[] } {
   const reasons: string[] = [];
   let severity: 'ok' | 'warning' | 'blocked' = 'ok';
@@ -83,13 +88,8 @@ function evaluateSessionFrame(
     return { severity: 'blocked', reasons };
   }
 
-  if (store.kills.has(session.id)) {
+  if (store.kills.has(session.id) || session.status === 'killed') {
     reasons.push('BLOCK: session kill switch activated');
-    return { severity: 'blocked', reasons };
-  }
-
-  if (session.status === 'killed') {
-    reasons.push('BLOCK: session already killed');
     return { severity: 'blocked', reasons };
   }
 
@@ -135,7 +135,7 @@ function evaluateSessionFrame(
 
   if (action.includes('delete') || action.includes('wipe') || action.includes('drop')) {
     reasons.push('WARN: destructive action pattern detected');
-    severity = severity === 'blocked' ? 'blocked' : severity === 'warning' ? 'warning' : 'warning';
+    severity = severity === 'blocked' ? 'blocked' : 'warning';
   }
 
   return { severity, reasons: reasons.length ? reasons : ['OK: behavior matched policy'] };
@@ -204,6 +204,51 @@ export function updateSessionPolicy(sessionId: string, policy: FlightPolicyUpdat
   return session;
 }
 
+/**
+ * Dry-run policy evaluation: tells a caller what WOULD happen to an action
+ * without recording an event or touching cumulative spend/duration. This is
+ * what lets the SDK block an action before it runs instead of only after.
+ */
+export function previewDecision(
+  session: SessionRecord,
+  request: Pick<EventRequest, 'category' | 'action' | 'tool' | 'durationMs' | 'spendUsd'>,
+): Evaluation {
+  const decision = evaluateSessionFrame(session, request);
+  return {
+    severity: decision.severity,
+    reasons: decision.reasons,
+    warningScore: riskFromReasons(decision.reasons),
+  };
+}
+
+function appendSystemEvent(session: SessionRecord, action: string, detail: Record<string, unknown>) {
+  const events = store.events.get(session.id) ?? [];
+  const sequence = events.length + 1;
+  const prevHash = events.at(-1)?.hash ?? GENESIS_HASH;
+  const frame: Omit<EventFrame, 'hash' | 'prevHash'> = {
+    id: nanoid(12),
+    sessionId: session.id,
+    agentName: session.agentName,
+    category: 'system',
+    severity: 'ok',
+    createdAt: nowIso(),
+    sequence,
+    detail: { ...detail, reasons: ['OK: system event'] },
+    action,
+    durationMs: 0,
+    spendUsd: 0,
+    durationMsDelta: 0,
+    spendUsdDelta: 0,
+  };
+  const hash = hashEvent(frame, prevHash);
+  const event: EventFrame = { ...frame, prevHash, hash };
+  events.push(event);
+  store.events.set(session.id, events.slice(-5000));
+  session.totalEvents = events.length;
+  session.updatedAt = nowIso();
+  return event;
+}
+
 export function killSession(sessionId: string, reason = 'manual stop') {
   const session = store.sessions.get(sessionId);
   if (!session) return null;
@@ -212,15 +257,13 @@ export function killSession(sessionId: string, reason = 'manual stop') {
   session.endedAt = nowIso();
   session.updatedAt = nowIso();
   store.kills.add(sessionId);
-  recordEvent(sessionId, {
-    agentName: session.agentName,
-    intent: session.intent,
-    category: 'system',
-    action: 'kill switch',
-    durationMs: 0,
-    spendUsd: 0,
-    detail: { reason },
-  });
+  // System/audit log entries are metadata about the recorder itself, not an
+  // agent action, so they bypass policy evaluation entirely (see
+  // appendSystemEvent). Previously this went through recordEvent(), which
+  // re-ran policy evaluation, saw the status was already 'killed', decided
+  // the event itself was "blocked", and then overwrote session.status back
+  // to 'blocked' -- silently undoing the kill it had just performed.
+  appendSystemEvent(session, 'kill switch engaged', { reason });
   return session;
 }
 
@@ -231,6 +274,7 @@ export function releaseSession(sessionId: string) {
   session.killReason = null;
   session.updatedAt = nowIso();
   store.kills.delete(sessionId);
+  appendSystemEvent(session, 'kill switch released', {});
   return session;
 }
 
@@ -277,6 +321,18 @@ export function recordEvent(sessionIdOrReq: string | EventRequest, eventInput?: 
     if (!session) return null;
   }
 
+  // System events are recorder-internal bookkeeping (kill/release notices,
+  // etc.), not agent behavior -- they never go through policy evaluation and
+  // never flip session.status. Use appendSystemEvent()/killSession() for those.
+  if (input.category === 'system') {
+    const event = appendSystemEvent(session, input.action, { ...(input.detail ?? {}), request: input });
+    return {
+      event,
+      decision: { severity: 'ok', reasons: ['OK: system event'], warningScore: 0 },
+      session,
+    };
+  }
+
   const decision = evaluateSessionFrame(session, input);
 
   const events = store.events.get(session.id) ?? [];
@@ -317,9 +373,19 @@ export function recordEvent(sessionIdOrReq: string | EventRequest, eventInput?: 
     session.warningCount += 1;
   }
 
+  // 'killed' is a terminal, explicitly-released status -- a policy block on
+  // one action must never downgrade it back to 'blocked'. Conversely, a
+  // session that was merely 'blocked' (e.g. a transient policy hit) should
+  // recover to 'running' once behavior is compliant again, instead of being
+  // stuck 'blocked' forever with no path back except a full kill+release.
   if (decision.severity === 'blocked') {
-    session.status = 'blocked';
-    session.killReason = 'policy block triggered';
+    if (session.status !== 'killed') {
+      session.status = 'blocked';
+      session.killReason = 'policy block triggered';
+    }
+  } else if (session.status === 'blocked') {
+    session.status = 'running';
+    session.killReason = null;
   }
 
   session.totalEvents = events.length + 1;

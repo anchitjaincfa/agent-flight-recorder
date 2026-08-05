@@ -1,15 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createSession, getSession, recordEvent, getSessions } from '@/lib/store';
+import { requireApiKey } from '@/lib/auth';
 
 function simulateSpend(base: number, factor = 1): number {
   return Number((Math.random() * base * factor).toFixed(2));
 }
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json()) as {
-    sessionId?: string;
-    includeViolation?: boolean;
-  };
+  const unauthorized = requireApiKey(request);
+  if (unauthorized) return unauthorized;
+
+  // Demo can legitimately be called with no body at all (the "Run demo"
+  // button does send one, but curl/SDK callers may not) -- fall back to {}
+  // instead of letting an empty/absent body 500 the request.
+  const rawBody = await request.text();
+  let body: { sessionId?: string; includeViolation?: boolean } = {};
+  if (rawBody.trim().length > 0) {
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return NextResponse.json({ error: 'Request body must be valid JSON' }, { status: 400 });
+    }
+  }
 
   let session = body.sessionId ? getSession(body.sessionId) : null;
 
@@ -21,7 +33,12 @@ export async function POST(request: NextRequest) {
       policy: {
         maxSpendUsd: 12,
         maxSessionDurationMs: 15000,
-        allowedTools: ['web.fetch', 'db.query', 'mail.send', 'file.read'],
+        // Must cover every tool the frames below use, or a legitimate step
+        // gets blocked "by accident" alongside the one intentional
+        // violation -- 'file.write' was previously missing here, which
+        // meant the demo silently produced two blocked frames instead of
+        // the one the UI copy promises.
+        allowedTools: ['web.fetch', 'db.query', 'mail.send', 'file.read', 'file.write'],
       },
     });
   }

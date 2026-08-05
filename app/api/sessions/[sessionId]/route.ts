@@ -6,6 +6,7 @@ import {
   updateSessionPolicy,
 } from '@/lib/store';
 import { FlightPolicyUpdate } from '@/lib/types';
+import { readJsonBody, requireApiKey } from '@/lib/auth';
 
 export async function GET(_request: NextRequest, { params }: { params: { sessionId: string } }) {
   const summary = getSessionSummary(params.sessionId);
@@ -16,15 +17,23 @@ export async function GET(_request: NextRequest, { params }: { params: { session
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: { sessionId: string } }) {
-  const body = (await request.json()) as {
+  const unauthorized = requireApiKey(request);
+  if (unauthorized) return unauthorized;
+
+  const parsed = await readJsonBody<{
     action?: 'complete' | 'release';
     policy?: FlightPolicyUpdate;
-  };
+  }>(request);
+  if ('error' in parsed) return parsed.error;
+  const body = parsed.body;
 
   const { sessionId } = params;
 
   if (body.action === 'complete') {
     const session = completeSession(sessionId);
+    if (!session) {
+      return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    }
     return NextResponse.json({ session });
   }
 

@@ -57,6 +57,16 @@ type SessionSummary = {
 const money = (value: number) => `$${value.toFixed(2)}`;
 const formatMs = (value: number) => `${(value / 1000).toFixed(1)}s`;
 
+// Only sent if the deployment sets NEXT_PUBLIC_FLIGHT_RECORDER_API_KEY to
+// match its server-side FLIGHT_RECORDER_API_KEY; harmless no-op otherwise.
+const jsonHeaders = (): Record<string, string> => {
+  const apiKey = process.env.NEXT_PUBLIC_FLIGHT_RECORDER_API_KEY;
+  return {
+    'Content-Type': 'application/json',
+    ...(apiKey ? { 'x-api-key': apiKey } : {}),
+  };
+};
+
 function statusClass(status: SessionStatus) {
   if (status === 'running') return 'ok';
   if (status === 'blocked') return 'warn';
@@ -181,7 +191,7 @@ export default function Home() {
   const createSession = async () => {
     const response = await fetch('/api/sessions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(),
       body: JSON.stringify({
         agentName: 'quickstart-agent',
         intent: 'agent workflow for support ops',
@@ -196,7 +206,7 @@ export default function Home() {
   const runDemo = async () => {
     const response = await fetch('/api/demo', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(),
       body: JSON.stringify({ sessionId: selectedId || undefined, includeViolation: true }),
     });
     const payload = await response.json();
@@ -208,7 +218,7 @@ export default function Home() {
     if (!selectedId) return;
     await fetch(`/api/sessions`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(),
       body: JSON.stringify({
         sessionId: selectedId,
         policy: {
@@ -229,7 +239,7 @@ export default function Home() {
     if (selectedSession.status === 'killed') {
       await fetch('/api/kill', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ scope: 'session', sessionId: selectedId, active: false }),
       });
       return;
@@ -237,7 +247,7 @@ export default function Home() {
 
     await fetch('/api/kill', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(),
       body: JSON.stringify({ scope: 'session', sessionId: selectedId, active: true, reason: 'manual stop' }),
     });
   };
@@ -246,7 +256,7 @@ export default function Home() {
     if (!selectedId) return;
     await fetch(`/api/sessions/${selectedId}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: jsonHeaders(),
       body: JSON.stringify({ action: 'complete' }),
     });
     await refresh();
@@ -272,7 +282,7 @@ export default function Home() {
           <button className={`btn ${role === 'cfo' ? 'primary' : ''}`} type="button" onClick={() => setRole('cfo')}>
             CFO
           </button>
-          <button className="btn primary" type="button" onClick={runDemo} disabled={!selectedId && sessions.length > 0}>
+          <button className="btn primary" type="button" onClick={runDemo}>
             Run demo
           </button>
         </div>

@@ -1,13 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { killSession, setGlobalKill, releaseSession } from '@/lib/store';
+import { readJsonBody, requireApiKey } from '@/lib/auth';
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json()) as {
+  const unauthorized = requireApiKey(request);
+  if (unauthorized) return unauthorized;
+
+  const parsed = await readJsonBody<{
     scope?: 'session' | 'global';
     sessionId?: string;
     active?: boolean;
     reason?: string;
-  };
+  }>(request);
+  if ('error' in parsed) return parsed.error;
+  const body = parsed.body;
 
   if (body.scope === 'global') {
     const state = setGlobalKill(Boolean(body.active));
