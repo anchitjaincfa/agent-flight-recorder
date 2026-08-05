@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   createSession,
   getSessions,
-  FlightPolicyUpdate,
   updateSessionPolicy,
 } from '@/lib/store';
+import { FlightPolicyUpdate } from '@/lib/types';
 
 export async function GET() {
   const sessions = getSessions();

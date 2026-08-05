@@ -244,12 +244,12 @@ export function completeSession(sessionId: string) {
 }
 
 export function recordEvent(sessionIdOrReq: string | EventRequest, eventInput?: EventRequest): EventEnvelope | null {
-  let session: SessionRecord | null;
+  let session: SessionRecord | null = null;
   let input: EventRequest;
 
   if (typeof sessionIdOrReq === 'string') {
     const sessionId = sessionIdOrReq;
-    session = store.sessions.get(sessionId);
+    session = store.sessions.get(sessionId) ?? null;
     if (!session || !eventInput) return null;
     input = {
       sessionId,
@@ -273,7 +273,7 @@ export function recordEvent(sessionIdOrReq: string | EventRequest, eventInput?: 
       });
       input.sessionId = created.id;
     }
-    session = store.sessions.get(input.sessionId);
+    session = store.sessions.get(input.sessionId) ?? null;
     if (!session) return null;
   }
 
@@ -308,11 +308,10 @@ export function recordEvent(sessionIdOrReq: string | EventRequest, eventInput?: 
     spendUsd,
     durationMsDelta: durationMs,
     spendUsdDelta: spendUsd,
-    prevHash,
   };
 
   const hash = hashEvent(frame, prevHash);
-  const event: EventFrame = { ...frame, hash };
+  const event: EventFrame = { ...frame, prevHash, hash };
 
   if (decision.severity === 'warning') {
     session.warningCount += 1;

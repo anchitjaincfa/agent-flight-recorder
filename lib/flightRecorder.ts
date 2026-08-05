@@ -49,8 +49,9 @@ export class AgentFlightRecorder {
       throw new Error('Could not initialize session');
     }
 
-    this.config.sessionId = payload.session.id;
-    return this.config.sessionId;
+    const { id } = payload.session;
+    this.config.sessionId = id;
+    return id;
   }
 
   async emit(frame: FrameInput): Promise<{ envelope: EventEnvelope; decision: Evaluation }>{
